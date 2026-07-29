@@ -1,0 +1,999 @@
+-- ╔══════════════════════════════════════════════════════════════════╗
+-- ║        SHADOWHAWK REMOTE SPY — v2.0                            ║
+-- ║        Self-learning exploit suite for +1 Speed Per Click      ║
+-- ║        Executor: Potassium | Player: Shivan0010                ║
+-- ╚══════════════════════════════════════════════════════════════════╝
+
+if getgenv().SHSpy then getgenv().SHSpy.Destroy() end
+
+-- ─── SERVICES ──────────────────────────────────────────────────────
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer      = Players.LocalPlayer
+
+-- ─── STATE ─────────────────────────────────────────────────────────
+local State = {
+    recording   = false,
+    captures    = {},       -- { remote, method, args, timestamp, path }
+    autoFires   = {},       -- { remote, args, cps, active }
+    connections = {},
+    running     = true,
+    hookInstalled = false,
+    searchText  = "",
+}
+
+-- ─── PALETTE ───────────────────────────────────────────────────────
+local C = {
+    bg         = Color3.fromRGB(8,   9,  14),
+    panel      = Color3.fromRGB(13,  14, 22),
+    card       = Color3.fromRGB(18,  19, 30),
+    cardHover  = Color3.fromRGB(26,  28, 46),
+    border     = Color3.fromRGB(38,  40, 68),
+    accent     = Color3.fromRGB(99,  102,241),
+    accentGlow = Color3.fromRGB(139, 92, 246),
+    accentDim  = Color3.fromRGB(40,  42, 120),
+    green      = Color3.fromRGB(34,  197, 94),
+    greenDim   = Color3.fromRGB(15,  70, 35),
+    red        = Color3.fromRGB(239, 68,  68),
+    redDim     = Color3.fromRGB(90,  20,  20),
+    yellow     = Color3.fromRGB(234, 179,  8),
+    orange     = Color3.fromRGB(249, 115, 22),
+    text       = Color3.fromRGB(228, 228,235),
+    textMuted  = Color3.fromRGB(100, 100,120),
+    textDim    = Color3.fromRGB(50,  50, 65),
+    white      = Color3.fromRGB(255, 255,255),
+}
+
+-- ─── HELPERS ───────────────────────────────────────────────────────
+local function tw(obj, props, d, s, dir)
+    TweenService:Create(obj, TweenInfo.new(d or 0.16, s or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out), props):Play()
+end
+
+local function corner(parent, r)
+    local c = Instance.new("UICorner", parent)
+    c.CornerRadius = UDim.new(0, r or 10)
+    return c
+end
+
+local function stroke(parent, color, thickness)
+    local s = Instance.new("UIStroke", parent)
+    s.Color     = color or C.border
+    s.Thickness = thickness or 1
+    return s
+end
+
+-- Serialize any value to a readable string
+local function serialize(v, depth)
+    depth = depth or 0
+    if depth > 2 then return "..." end
+    local t = typeof(v)
+    if t == "nil"      then return "nil"
+    elseif t == "string"  then return '"' .. v:sub(1, 40) .. (v:len() > 40 and '..."' or '"')
+    elseif t == "number"  then return tostring(math.round(v * 1000) / 1000)
+    elseif t == "boolean" then return tostring(v)
+    elseif t == "Instance" then
+        local ok, path = pcall(function() return v:GetFullName() end)
+        return ok and path or (v.ClassName .. ":" .. v.Name)
+    elseif t == "Vector3"  then return ("V3(%.2f,%.2f,%.2f)"):format(v.X, v.Y, v.Z)
+    elseif t == "CFrame"   then return ("CF(%.1f,%.1f,%.1f)"):format(v.X, v.Y, v.Z)
+    elseif t == "Color3"   then return ("C3(%.2f,%.2f,%.2f)"):format(v.R, v.G, v.B)
+    elseif t == "table" then
+        if depth >= 2 then return "{...}" end
+        local parts = {}
+        local count = 0
+        for k, val in pairs(v) do
+            count = count + 1
+            if count > 6 then parts[#parts+1] = "..."; break end
+            parts[#parts+1] = tostring(k) .. "=" .. serialize(val, depth+1)
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    elseif t == "EnumItem" then return tostring(v)
+    else return t .. "(" .. tostring(v) .. ")" end
+end
+
+local function serializeArgs(args)
+    local parts = {}
+    for i, v in ipairs(args) do
+        parts[i] = serialize(v)
+    end
+    return table.concat(parts, ", ")
+end
+
+-- ─── ROOT GUI ──────────────────────────────────────────────────────
+local Root = Instance.new("ScreenGui")
+Root.Name           = "SHRemoteSpy"
+Root.ResetOnSpawn   = false
+Root.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Root.DisplayOrder   = 99999
+Root.IgnoreGuiInset = true
+
+local ok = pcall(function() Root.Parent = game:GetService("CoreGui") end)
+if not ok then Root.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+-- Shadow + Window
+local Shadow = Instance.new("Frame", Root)
+Shadow.Size             = UDim2.new(0, 720, 0, 520)
+Shadow.Position         = UDim2.new(0.5, -360, 0.5, -260)
+Shadow.BackgroundColor3 = Color3.fromRGB(0,0,0)
+Shadow.BackgroundTransparency = 0.55
+Shadow.BorderSizePixel  = 0
+corner(Shadow, 14)
+
+local Win = Instance.new("Frame", Shadow)
+Win.Size             = UDim2.new(1, -4, 1, -4)
+Win.Position         = UDim2.new(0, 2, 0, 2)
+Win.BackgroundColor3 = C.bg
+Win.BorderSizePixel  = 0
+Win.ClipsDescendants = true
+corner(Win, 13)
+stroke(Win, C.border, 1.2)
+
+-- ─── HEADER ────────────────────────────────────────────────────────
+local Header = Instance.new("Frame", Win)
+Header.Size             = UDim2.new(1, 0, 0, 48)
+Header.BackgroundColor3 = C.panel
+Header.BorderSizePixel  = 0
+
+do
+    local hg = Instance.new("UIGradient", Header)
+    hg.Color    = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,   Color3.fromRGB(30, 20, 60)),
+        ColorSequenceKeypoint.new(0.5, C.bg),
+        ColorSequenceKeypoint.new(1,   Color3.fromRGB(10, 30, 50)),
+    })
+    hg.Rotation = 0
+    table.insert(State.connections, RunService.Heartbeat:Connect(function(dt)
+        if not State.running then return end
+        hg.Rotation = (hg.Rotation + dt * 12) % 360
+    end))
+end
+
+-- Accent bar
+local ab = Instance.new("Frame", Header)
+ab.Size             = UDim2.new(0, 3, 1, 0)
+ab.BackgroundColor3 = C.accent
+ab.BorderSizePixel  = 0
+do
+    local g = Instance.new("UIGradient", ab)
+    g.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.accentGlow), ColorSequenceKeypoint.new(1, C.accent) })
+    g.Rotation = 90
+end
+
+-- Logo
+local logo = Instance.new("Frame", Header)
+logo.Size             = UDim2.new(0, 30, 0, 30)
+logo.Position         = UDim2.new(0, 12, 0.5, -15)
+logo.BackgroundColor3 = C.accent
+logo.BorderSizePixel  = 0
+corner(logo, 8)
+local logoTxt = Instance.new("TextLabel", logo)
+logoTxt.Size  = UDim2.new(1,0,1,0); logoTxt.BackgroundTransparency = 1
+logoTxt.Text  = "🔍"; logoTxt.TextSize = 15; logoTxt.Font = Enum.Font.GothamBold
+
+local titleL = Instance.new("TextLabel", Header)
+titleL.Size = UDim2.new(0,200,0,18); titleL.Position = UDim2.new(0,50,0,7)
+titleL.BackgroundTransparency = 1; titleL.Text = "SHADOWHAWK REMOTE SPY"
+titleL.TextColor3 = C.white; titleL.TextSize = 13; titleL.Font = Enum.Font.GothamBold
+titleL.TextXAlignment = Enum.TextXAlignment.Left
+
+local subL = Instance.new("TextLabel", Header)
+subL.Size = UDim2.new(0,280,0,13); subL.Position = UDim2.new(0,50,0,27)
+subL.BackgroundTransparency = 1; subL.Text = "Shivan0010  •  Potassium  •  134660056748270"
+subL.TextColor3 = C.textMuted; subL.TextSize = 9; subL.Font = Enum.Font.Gotham
+subL.TextXAlignment = Enum.TextXAlignment.Left
+
+-- Capture counter badge
+local capBadge = Instance.new("Frame", Header)
+capBadge.Size = UDim2.new(0, 110, 0, 24); capBadge.Position = UDim2.new(1,-196,0.5,-12)
+capBadge.BackgroundColor3 = C.card; capBadge.BorderSizePixel = 0
+corner(capBadge, 6); stroke(capBadge, C.border, 1)
+local capLabel = Instance.new("TextLabel", capBadge)
+capLabel.Size = UDim2.new(1,0,1,0); capLabel.BackgroundTransparency = 1
+capLabel.Text = "0 captured"; capLabel.TextColor3 = C.accent
+capLabel.TextSize = 10; capLabel.Font = Enum.Font.GothamBold
+
+-- Close / Min
+local function hBtn(icon, xOff, bg, hover)
+    local b = Instance.new("TextButton", Header)
+    b.Size = UDim2.new(0,26,0,26); b.Position = UDim2.new(1,xOff,0.5,-13)
+    b.BackgroundColor3 = bg; b.Text = icon; b.TextColor3 = C.white
+    b.TextSize = 11; b.Font = Enum.Font.GothamBold; b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    corner(b, 6)
+    b.MouseEnter:Connect(function() tw(b, {BackgroundColor3 = hover}) end)
+    b.MouseLeave:Connect(function() tw(b, {BackgroundColor3 = bg}) end)
+    return b
+end
+local CloseBtn = hBtn("✕", -8,  C.redDim,  C.red)
+local MinBtn   = hBtn("─", -40, C.textDim, C.border)
+
+local minimized = false
+local ContentArea
+
+CloseBtn.MouseButton1Click:Connect(function()
+    tw(Shadow, {Size = UDim2.new(0,0,0,0), Position = UDim2.new(0.5,0,0.5,0)}, 0.2, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+    task.delay(0.22, function()
+        State.running = false
+        for _, c in ipairs(State.connections) do pcall(function() c:Disconnect() end) end
+        Root:Destroy()
+    end)
+end)
+MinBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    if ContentArea then ContentArea.Visible = not minimized end
+    tw(Win,    {Size = UDim2.new(0, 716, 0, minimized and 48 or 516)}, 0.18)
+    tw(Shadow, {Size = UDim2.new(0, 720, 0, minimized and 52 or 520)}, 0.18)
+end)
+
+-- Drag
+do
+    local dragging, ds, sp = false, nil, nil
+    Header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true; ds = i.Position; sp = Shadow.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = i.Position - ds
+            Shadow.Position = UDim2.new(sp.X.Scale, sp.X.Offset+d.X, sp.Y.Scale, sp.Y.Offset+d.Y)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+end
+
+-- ─── CONTENT ───────────────────────────────────────────────────────
+ContentArea = Instance.new("Frame", Win)
+ContentArea.Size = UDim2.new(1,0,1,-48); ContentArea.Position = UDim2.new(0,0,0,48)
+ContentArea.BackgroundTransparency = 1
+
+-- ─── TAB BAR ───────────────────────────────────────────────────────
+local TabBar = Instance.new("Frame", ContentArea)
+TabBar.Size = UDim2.new(1,0,0,36); TabBar.BackgroundColor3 = C.panel
+TabBar.BorderSizePixel = 0
+
+local TabBarLine = Instance.new("Frame", TabBar)
+TabBarLine.Size = UDim2.new(1,0,0,1); TabBarLine.Position = UDim2.new(0,0,1,-1)
+TabBarLine.BackgroundColor3 = C.border; TabBarLine.BorderSizePixel = 0
+
+local TabBarList = Instance.new("UIListLayout", TabBar)
+TabBarList.FillDirection = Enum.FillDirection.Horizontal
+TabBarList.SortOrder     = Enum.SortOrder.LayoutOrder
+TabBarList.Padding       = UDim.new(0, 0)
+
+local TabPad = Instance.new("UIPadding", TabBar)
+TabPad.PaddingLeft = UDim.new(0, 8)
+
+local TABS = {
+    {name="EXPLORER", icon="📂", desc="All remotes in game"},
+    {name="SPY LIVE",  icon="🔴", desc="Capture FireServer calls"},
+    {name="AUTO FIRE", icon="⚡", desc="Loop captured remotes"},
+}
+
+local tabBtns  = {}
+local tabPages = {}
+local currentTab = nil
+
+local PageHost = Instance.new("Frame", ContentArea)
+PageHost.Size = UDim2.new(1,0,1,-36); PageHost.Position = UDim2.new(0,0,0,36)
+PageHost.BackgroundTransparency = 1; PageHost.ClipsDescendants = true
+
+local function switchTab(name)
+    currentTab = name
+    for n, page in pairs(tabPages) do
+        page.Visible = n == name
+    end
+    for n, btn in pairs(tabBtns) do
+        local isActive = n == name
+        tw(btn, {BackgroundColor3 = isActive and C.accent or Color3.fromRGB(0,0,0)})
+        btn.BackgroundTransparency = isActive and 0 or 1
+        for _, child in ipairs(btn:GetChildren()) do
+            if child:IsA("TextLabel") then
+                child.TextColor3 = isActive and C.white or C.textMuted
+            end
+        end
+    end
+end
+
+for i, def in ipairs(TABS) do
+    local btn = Instance.new("TextButton", TabBar)
+    btn.Size = UDim2.new(0, 148, 1, 0)
+    btn.BackgroundColor3 = C.accent
+    btn.BackgroundTransparency = 1
+    btn.BorderSizePixel = 0
+    btn.Text = ""
+    btn.LayoutOrder = i
+    btn.AutoButtonColor = false
+
+    local iconL = Instance.new("TextLabel", btn)
+    iconL.Size = UDim2.new(0,22,1,0); iconL.Position = UDim2.new(0,8,0,0)
+    iconL.BackgroundTransparency = 1; iconL.Text = def.icon
+    iconL.TextSize = 13; iconL.Font = Enum.Font.GothamBold; iconL.TextColor3 = C.textMuted
+
+    local nameL = Instance.new("TextLabel", btn)
+    nameL.Size = UDim2.new(1,-32,1,0); nameL.Position = UDim2.new(0,30,0,0)
+    nameL.BackgroundTransparency = 1; nameL.Text = def.name
+    nameL.TextSize = 11; nameL.Font = Enum.Font.GothamBold
+    nameL.TextColor3 = C.textMuted; nameL.TextXAlignment = Enum.TextXAlignment.Left
+
+    btn.MouseButton1Click:Connect(function() switchTab(def.name) end)
+    btn.MouseEnter:Connect(function()
+        if currentTab ~= def.name then tw(btn, {BackgroundTransparency = 0.88}) end
+    end)
+    btn.MouseLeave:Connect(function()
+        if currentTab ~= def.name then btn.BackgroundTransparency = 1 end
+    end)
+
+    tabBtns[def.name] = btn
+
+    local page = Instance.new("Frame", PageHost)
+    page.Size = UDim2.new(1,0,1,0); page.BackgroundTransparency = 1
+    page.Visible = false
+    tabPages[def.name] = page
+end
+
+-- ─── PAGE: EXPLORER ────────────────────────────────────────────────
+do
+    local page = tabPages["EXPLORER"]
+
+    -- Search bar
+    local searchFrame = Instance.new("Frame", page)
+    searchFrame.Size = UDim2.new(1,-16,0,32); searchFrame.Position = UDim2.new(0,8,0,8)
+    searchFrame.BackgroundColor3 = C.card; searchFrame.BorderSizePixel = 0
+    corner(searchFrame, 8); stroke(searchFrame, C.border)
+
+    local searchIcon = Instance.new("TextLabel", searchFrame)
+    searchIcon.Size = UDim2.new(0,28,1,0); searchIcon.BackgroundTransparency = 1
+    searchIcon.Text = "🔍"; searchIcon.TextSize = 12; searchIcon.Font = Enum.Font.GothamBold
+
+    local searchBox = Instance.new("TextBox", searchFrame)
+    searchBox.Size = UDim2.new(1,-70,1,0); searchBox.Position = UDim2.new(0,28,0,0)
+    searchBox.BackgroundTransparency = 1; searchBox.Text = ""
+    searchBox.PlaceholderText = "Filter remotes..."; searchBox.PlaceholderColor3 = C.textDim
+    searchBox.TextColor3 = C.text; searchBox.TextSize = 11; searchBox.Font = Enum.Font.Gotham
+    searchBox.TextXAlignment = Enum.TextXAlignment.Left; searchBox.ClearTextOnFocus = false
+
+    local countL = Instance.new("TextLabel", searchFrame)
+    countL.Size = UDim2.new(0,60,1,0); countL.Position = UDim2.new(1,-65,0,0)
+    countL.BackgroundTransparency = 1; countL.TextColor3 = C.textMuted
+    countL.TextSize = 10; countL.Font = Enum.Font.Gotham
+    countL.TextXAlignment = Enum.TextXAlignment.Right
+
+    -- Refresh btn
+    local refreshBtn = Instance.new("TextButton", page)
+    refreshBtn.Size = UDim2.new(0,80,0,28); refreshBtn.Position = UDim2.new(1,-88,0,14)
+    refreshBtn.BackgroundColor3 = C.accentDim; refreshBtn.Text = "↻ SCAN"
+    refreshBtn.TextColor3 = C.white; refreshBtn.TextSize = 10
+    refreshBtn.Font = Enum.Font.GothamBold; refreshBtn.BorderSizePixel = 0
+    corner(refreshBtn, 7)
+
+    -- Scroll list
+    local scroll = Instance.new("ScrollingFrame", page)
+    scroll.Size = UDim2.new(1,-16,1,-52); scroll.Position = UDim2.new(0,8,0,48)
+    scroll.BackgroundTransparency = 1; scroll.BorderSizePixel = 0
+    scroll.ScrollBarThickness = 3; scroll.ScrollBarImageColor3 = C.border
+    scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroll.CanvasSize = UDim2.new(0,0,0,0)
+
+    local listLayout = Instance.new("UIListLayout", scroll)
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder; listLayout.Padding = UDim.new(0,3)
+    local lPad = Instance.new("UIPadding", scroll)
+    lPad.PaddingTop = UDim.new(0,4); lPad.PaddingBottom = UDim.new(0,8)
+    lPad.PaddingRight = UDim.new(0,4)
+
+    local remoteRows = {}
+
+    local function buildRow(obj, path)
+        local isFunc = obj:IsA("RemoteFunction")
+        local row = Instance.new("Frame", scroll)
+        row.Size = UDim2.new(1,0,0,44); row.BackgroundColor3 = C.card
+        row.BorderSizePixel = 0; corner(row, 8); stroke(row, C.border)
+
+        local typeTag = Instance.new("Frame", row)
+        typeTag.Size = UDim2.new(0,36,0,18); typeTag.Position = UDim2.new(0,8,0.5,-9)
+        typeTag.BackgroundColor3 = isFunc and C.orange or C.greenDim
+        typeTag.BorderSizePixel = 0; corner(typeTag, 5)
+        local typeL = Instance.new("TextLabel", typeTag)
+        typeL.Size = UDim2.new(1,0,1,0); typeL.BackgroundTransparency = 1
+        typeL.Text = isFunc and "FUNC" or "EVT"; typeL.TextSize = 8
+        typeL.Font = Enum.Font.GothamBold
+        typeL.TextColor3 = isFunc and C.yellow or C.green
+
+        local nameL = Instance.new("TextLabel", row)
+        nameL.Size = UDim2.new(1,-200,0,18); nameL.Position = UDim2.new(0,52,0,4)
+        nameL.BackgroundTransparency = 1; nameL.Text = obj.Name
+        nameL.TextColor3 = C.text; nameL.TextSize = 11; nameL.Font = Enum.Font.GothamBold
+        nameL.TextXAlignment = Enum.TextXAlignment.Left; nameL.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local pathL = Instance.new("TextLabel", row)
+        pathL.Size = UDim2.new(1,-200,0,14); pathL.Position = UDim2.new(0,52,0,24)
+        pathL.BackgroundTransparency = 1; pathL.Text = path
+        pathL.TextColor3 = C.textMuted; pathL.TextSize = 9; pathL.Font = Enum.Font.Gotham
+        pathL.TextXAlignment = Enum.TextXAlignment.Left; pathL.TextTruncate = Enum.TextTruncate.AtEnd
+
+        -- Copy path btn
+        local copyBtn = Instance.new("TextButton", row)
+        copyBtn.Size = UDim2.new(0,54,0,24); copyBtn.Position = UDim2.new(1,-140,0.5,-12)
+        copyBtn.BackgroundColor3 = Color3.fromRGB(30,30,50); copyBtn.Text = "COPY"
+        copyBtn.TextColor3 = C.textMuted; copyBtn.TextSize = 9; copyBtn.Font = Enum.Font.GothamBold
+        copyBtn.BorderSizePixel = 0; corner(copyBtn, 6)
+        copyBtn.MouseButton1Click:Connect(function()
+            pcall(function()
+                if setclipboard then setclipboard(path)
+                elseif syn and syn.clipboard then syn.clipboard.set(path) end
+            end)
+            copyBtn.Text = "✓"
+            copyBtn.TextColor3 = C.green
+            task.delay(1.5, function() copyBtn.Text = "COPY"; copyBtn.TextColor3 = C.textMuted end)
+        end)
+
+        -- Fire btn
+        local fireBtn = Instance.new("TextButton", row)
+        fireBtn.Size = UDim2.new(0,54,0,24); fireBtn.Position = UDim2.new(1,-80,0.5,-12)
+        fireBtn.BackgroundColor3 = C.accentDim; fireBtn.Text = "FIRE"
+        fireBtn.TextColor3 = C.white; fireBtn.TextSize = 9; fireBtn.Font = Enum.Font.GothamBold
+        fireBtn.BorderSizePixel = 0; corner(fireBtn, 6)
+        fireBtn.MouseButton1Click:Connect(function()
+            pcall(function()
+                if isFunc then obj:InvokeServer()
+                else obj:FireServer() end
+            end)
+            fireBtn.Text = "✓"
+            fireBtn.BackgroundColor3 = C.greenDim
+            task.delay(1, function() fireBtn.Text = "FIRE"; fireBtn.BackgroundColor3 = C.accentDim end)
+        end)
+
+        row.MouseEnter:Connect(function() tw(row, {BackgroundColor3 = C.cardHover}) end)
+        row.MouseLeave:Connect(function() tw(row, {BackgroundColor3 = C.card}) end)
+
+        return row
+    end
+
+    local allRemotes = {}
+
+    local function scanRemotes()
+        -- Clear existing rows
+        for _, r in ipairs(remoteRows) do pcall(function() r:Destroy() end) end
+        remoteRows = {}
+        allRemotes = {}
+
+        local filter = searchBox.Text:lower()
+
+        local function scan(parent)
+            for _, obj in ipairs(parent:GetDescendants()) do
+                if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+                    local path = pcall(function() return obj:GetFullName() end) and obj:GetFullName() or obj.Name
+                    table.insert(allRemotes, {obj=obj, path=path, name=obj.Name})
+                end
+            end
+        end
+
+        pcall(function() scan(game:GetService("ReplicatedStorage")) end)
+        pcall(function() scan(game:GetService("Players").LocalPlayer.PlayerGui) end)
+        pcall(function() scan(workspace) end)
+
+        local shown = 0
+        for i, entry in ipairs(allRemotes) do
+            if filter == "" or entry.name:lower():find(filter, 1, true) or entry.path:lower():find(filter, 1, true) then
+                local row = buildRow(entry.obj, entry.path)
+                row.LayoutOrder = i
+                table.insert(remoteRows, row)
+                shown = shown + 1
+            end
+        end
+
+        countL.Text = shown .. " found"
+    end
+
+    refreshBtn.MouseButton1Click:Connect(scanRemotes)
+    searchBox:GetPropertyChangedSignal("Text"):Connect(scanRemotes)
+
+    -- Auto scan on page load
+    task.delay(0.5, scanRemotes)
+end
+
+-- ─── PAGE: SPY LIVE ────────────────────────────────────────────────
+local addCapture  -- forward declared, filled below
+
+do
+    local page = tabPages["SPY LIVE"]
+
+    -- Controls bar
+    local ctrlBar = Instance.new("Frame", page)
+    ctrlBar.Size = UDim2.new(1,-16,0,36); ctrlBar.Position = UDim2.new(0,8,0,8)
+    ctrlBar.BackgroundTransparency = 1; ctrlBar.BorderSizePixel = 0
+
+    -- Record toggle
+    local recFrame = Instance.new("Frame", ctrlBar)
+    recFrame.Size = UDim2.new(0,140,1,0); recFrame.BackgroundColor3 = C.card
+    recFrame.BorderSizePixel = 0; corner(recFrame, 8); stroke(recFrame, C.border)
+
+    local recDot = Instance.new("Frame", recFrame)
+    recDot.Size = UDim2.new(0,10,0,10); recDot.Position = UDim2.new(0,10,0.5,-5)
+    recDot.BackgroundColor3 = C.red; recDot.BorderSizePixel = 0; corner(recDot, 5)
+
+    local recLabel = Instance.new("TextLabel", recFrame)
+    recLabel.Size = UDim2.new(1,-28,1,0); recLabel.Position = UDim2.new(0,26,0,0)
+    recLabel.BackgroundTransparency = 1; recLabel.Text = "NOT RECORDING"
+    recLabel.TextColor3 = C.textMuted; recLabel.TextSize = 10; recLabel.Font = Enum.Font.GothamBold
+    recLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+    local recBtn = Instance.new("TextButton", recFrame)
+    recBtn.Size = UDim2.new(1,0,1,0); recBtn.BackgroundTransparency = 1; recBtn.Text = ""
+
+    -- Blink animation for recording dot
+    local blinkConn
+    recBtn.MouseButton1Click:Connect(function()
+        State.recording = not State.recording
+        if State.recording then
+            recLabel.Text = "RECORDING..."
+            recLabel.TextColor3 = C.red
+            tw(recFrame, {BackgroundColor3 = C.redDim})
+            -- blink
+            blinkConn = RunService.Heartbeat:Connect(function()
+                if not State.recording then return end
+                local t = tick() % 1
+                recDot.BackgroundTransparency = t < 0.5 and 0 or 0.7
+            end)
+            table.insert(State.connections, blinkConn)
+        else
+            recLabel.Text = "NOT RECORDING"
+            recLabel.TextColor3 = C.textMuted
+            tw(recFrame, {BackgroundColor3 = C.card})
+            recDot.BackgroundTransparency = 0
+            recDot.BackgroundColor3 = C.textDim
+            if blinkConn then pcall(function() blinkConn:Disconnect() end) end
+        end
+    end)
+
+    -- Clear btn
+    local clearBtn = Instance.new("TextButton", ctrlBar)
+    clearBtn.Size = UDim2.new(0,70,1,0); clearBtn.Position = UDim2.new(0,148,0,0)
+    clearBtn.BackgroundColor3 = C.card; clearBtn.Text = "CLEAR"
+    clearBtn.TextColor3 = C.textMuted; clearBtn.TextSize = 10
+    clearBtn.Font = Enum.Font.GothamBold; clearBtn.BorderSizePixel = 0
+    corner(clearBtn, 8); stroke(clearBtn, C.border)
+
+    -- Filter remotes
+    local filterBox = Instance.new("TextBox", ctrlBar)
+    filterBox.Size = UDim2.new(0,180,1,0); filterBox.Position = UDim2.new(0,226,0,0)
+    filterBox.BackgroundColor3 = C.card; filterBox.Text = ""
+    filterBox.PlaceholderText = "Filter by name..."; filterBox.PlaceholderColor3 = C.textDim
+    filterBox.TextColor3 = C.text; filterBox.TextSize = 10; filterBox.Font = Enum.Font.Gotham
+    filterBox.TextXAlignment = Enum.TextXAlignment.Left; filterBox.ClearTextOnFocus = false
+    filterBox.BorderSizePixel = 0; corner(filterBox, 8); stroke(filterBox, C.border)
+    local fbPad = Instance.new("UIPadding", filterBox); fbPad.PaddingLeft = UDim.new(0,8)
+
+    -- Copy all
+    local copyAllBtn = Instance.new("TextButton", ctrlBar)
+    copyAllBtn.Size = UDim2.new(0,80,1,0); copyAllBtn.Position = UDim2.new(1,-80,0,0)
+    copyAllBtn.BackgroundColor3 = C.accentDim; copyAllBtn.Text = "COPY ALL"
+    copyAllBtn.TextColor3 = C.white; copyAllBtn.TextSize = 9
+    copyAllBtn.Font = Enum.Font.GothamBold; copyAllBtn.BorderSizePixel = 0
+    corner(copyAllBtn, 8)
+
+    -- Feed scroll
+    local feed = Instance.new("ScrollingFrame", page)
+    feed.Size = UDim2.new(1,-16,1,-56); feed.Position = UDim2.new(0,8,0,52)
+    feed.BackgroundColor3 = Color3.fromRGB(10,10,16)
+    feed.BorderSizePixel = 0; corner(feed, 8); stroke(feed, C.border)
+    feed.ScrollBarThickness = 3; feed.ScrollBarImageColor3 = C.border
+    feed.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    feed.CanvasSize = UDim2.new(0,0,0,0)
+
+    local feedLayout = Instance.new("UIListLayout", feed)
+    feedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    feedLayout.Padding = UDim.new(0,2)
+    local fPad = Instance.new("UIPadding", feed)
+    fPad.PaddingTop = UDim.new(0,4); fPad.PaddingLeft = UDim.new(0,4)
+    fPad.PaddingRight = UDim.new(0,4); fPad.PaddingBottom = UDim.new(0,4)
+
+    local captureRows = {}
+    local captureIndex = 0
+
+    local function scrollToBottom()
+        feed.CanvasPosition = Vector2.new(0, math.max(0, feed.AbsoluteCanvasSize.Y - feed.AbsoluteSize.Y + 8))
+    end
+
+    local function addRow(capture)
+        captureIndex = captureIndex + 1
+        local idx    = captureIndex
+        local isFunc = capture.method == "InvokeServer"
+        local argsStr = serializeArgs(capture.args)
+
+        local row = Instance.new("Frame", feed)
+        row.Name = "capture_" .. idx
+        row.Size = UDim2.new(1,0,0,46); row.BackgroundColor3 = Color3.fromRGB(14,14,22)
+        row.BorderSizePixel = 0; corner(row, 6); row.LayoutOrder = idx
+
+        -- Left color strip
+        local strip = Instance.new("Frame", row)
+        strip.Size = UDim2.new(0,3,1,0); strip.BackgroundColor3 = isFunc and C.orange or C.green
+        strip.BorderSizePixel = 0; corner(strip, 3)
+
+        -- Index + method badge
+        local idxL = Instance.new("TextLabel", row)
+        idxL.Size = UDim2.new(0,30,0,14); idxL.Position = UDim2.new(0,10,0,4)
+        idxL.BackgroundTransparency = 1; idxL.Text = "#" .. idx
+        idxL.TextColor3 = C.textDim; idxL.TextSize = 9; idxL.Font = Enum.Font.GothamBold
+        idxL.TextXAlignment = Enum.TextXAlignment.Left
+
+        local methodL = Instance.new("TextLabel", row)
+        methodL.Size = UDim2.new(0,70,0,14); methodL.Position = UDim2.new(0,42,0,4)
+        methodL.BackgroundTransparency = 1
+        methodL.Text = isFunc and "InvokeServer" or "FireServer"
+        methodL.TextColor3 = isFunc and C.orange or C.green
+        methodL.TextSize = 9; methodL.Font = Enum.Font.GothamBold
+        methodL.TextXAlignment = Enum.TextXAlignment.Left
+
+        local timeL = Instance.new("TextLabel", row)
+        timeL.Size = UDim2.new(0,60,0,14); timeL.Position = UDim2.new(1,-220,0,4)
+        timeL.BackgroundTransparency = 1
+        timeL.Text = string.format("%.3fs", capture.timestamp)
+        timeL.TextColor3 = C.textDim; timeL.TextSize = 9; timeL.Font = Enum.Font.Gotham
+        timeL.TextXAlignment = Enum.TextXAlignment.Right
+
+        -- Remote name
+        local nameL = Instance.new("TextLabel", row)
+        nameL.Size = UDim2.new(1,-260,0,16); nameL.Position = UDim2.new(0,10,0,19)
+        nameL.BackgroundTransparency = 1; nameL.Text = capture.path
+        nameL.TextColor3 = C.text; nameL.TextSize = 10; nameL.Font = Enum.Font.GothamBold
+        nameL.TextXAlignment = Enum.TextXAlignment.Left; nameL.TextTruncate = Enum.TextTruncate.AtEnd
+
+        -- Args
+        local argsL = Instance.new("TextLabel", row)
+        argsL.Size = UDim2.new(1,-260,0,13); argsL.Position = UDim2.new(0,10,0,31)
+        argsL.BackgroundTransparency = 1
+        argsL.Text = argsStr == "" and "(no args)" or "args: " .. argsStr
+        argsL.TextColor3 = argsStr == "" and C.textDim or C.yellow
+        argsL.TextSize = 9; argsL.Font = Enum.Font.Gotham
+        argsL.TextXAlignment = Enum.TextXAlignment.Left; argsL.TextTruncate = Enum.TextTruncate.AtEnd
+
+        -- Copy btn
+        local cpBtn = Instance.new("TextButton", row)
+        cpBtn.Size = UDim2.new(0,48,0,22); cpBtn.Position = UDim2.new(1,-212,0.5,-11)
+        cpBtn.BackgroundColor3 = Color3.fromRGB(25,25,40); cpBtn.Text = "COPY"
+        cpBtn.TextColor3 = C.textMuted; cpBtn.TextSize = 9; cpBtn.Font = Enum.Font.GothamBold
+        cpBtn.BorderSizePixel = 0; corner(cpBtn, 5)
+        cpBtn.MouseButton1Click:Connect(function()
+            local txt = capture.path .. "\n" .. (argsStr == "" and "(no args)" or "args: " .. argsStr)
+            pcall(function()
+                if setclipboard then setclipboard(txt)
+                elseif syn and syn.clipboard then syn.clipboard.set(txt) end
+            end)
+            cpBtn.Text = "✓"; cpBtn.TextColor3 = C.green
+            task.delay(1.5, function() cpBtn.Text = "COPY"; cpBtn.TextColor3 = C.textMuted end)
+        end)
+
+        -- Re-fire btn
+        local rfBtn = Instance.new("TextButton", row)
+        rfBtn.Size = UDim2.new(0,52,0,22); rfBtn.Position = UDim2.new(1,-158,0.5,-11)
+        rfBtn.BackgroundColor3 = C.accentDim; rfBtn.Text = "RE-FIRE"
+        rfBtn.TextColor3 = C.white; rfBtn.TextSize = 9; rfBtn.Font = Enum.Font.GothamBold
+        rfBtn.BorderSizePixel = 0; corner(rfBtn, 5)
+        rfBtn.MouseButton1Click:Connect(function()
+            pcall(function()
+                if isFunc then capture.remote:InvokeServer(table.unpack(capture.args))
+                else capture.remote:FireServer(table.unpack(capture.args)) end
+            end)
+            rfBtn.Text = "✓"; rfBtn.BackgroundColor3 = C.greenDim
+            task.delay(1, function() rfBtn.Text = "RE-FIRE"; rfBtn.BackgroundColor3 = C.accentDim end)
+        end)
+
+        -- Auto btn — sends this to AUTO FIRE tab
+        local autoBtn = Instance.new("TextButton", row)
+        autoBtn.Size = UDim2.new(0,48,0,22); autoBtn.Position = UDim2.new(1,-100,0.5,-11)
+        autoBtn.BackgroundColor3 = C.greenDim; autoBtn.Text = "AUTO"
+        autoBtn.TextColor3 = C.green; autoBtn.TextSize = 9; autoBtn.Font = Enum.Font.GothamBold
+        autoBtn.BorderSizePixel = 0; corner(autoBtn, 5)
+        autoBtn.MouseButton1Click:Connect(function()
+            -- Register in AUTO FIRE page
+            local entry = {
+                remote  = capture.remote,
+                method  = capture.method,
+                args    = capture.args,
+                path    = capture.path,
+                cps     = 10,
+                active  = false,
+            }
+            table.insert(State.autoFires, entry)
+            -- Tell the Auto page to refresh
+            if getgenv().SHSpy and getgenv().SHSpy.refreshAutoPage then
+                getgenv().SHSpy.refreshAutoPage()
+            end
+            switchTab("AUTO FIRE")
+            autoBtn.Text = "✓"; autoBtn.BackgroundColor3 = C.accentDim
+        end)
+
+        -- Delete btn
+        local delBtn = Instance.new("TextButton", row)
+        delBtn.Size = UDim2.new(0,40,0,22); delBtn.Position = UDim2.new(1,-46,0.5,-11)
+        delBtn.BackgroundColor3 = C.redDim; delBtn.Text = "DEL"
+        delBtn.TextColor3 = C.red; delBtn.TextSize = 9; delBtn.Font = Enum.Font.GothamBold
+        delBtn.BorderSizePixel = 0; corner(delBtn, 5)
+        delBtn.MouseButton1Click:Connect(function()
+            tw(row, {BackgroundTransparency = 1, Size = UDim2.new(1,0,0,0)}, 0.15)
+            task.delay(0.15, function() pcall(function() row:Destroy() end) end)
+        end)
+
+        table.insert(captureRows, row)
+        capLabel.Text = #captureRows .. " captured"
+        task.defer(scrollToBottom)
+    end
+
+    addCapture = addRow  -- wire the forward declaration
+
+    clearBtn.MouseButton1Click:Connect(function()
+        for _, r in ipairs(captureRows) do pcall(function() r:Destroy() end) end
+        captureRows = {}; captureIndex = 0; State.captures = {}
+        capLabel.Text = "0 captured"
+    end)
+
+    copyAllBtn.MouseButton1Click:Connect(function()
+        local lines = {}
+        for _, cap in ipairs(State.captures) do
+            table.insert(lines, string.format("[%s] %s | args: %s",
+                cap.method, cap.path, serializeArgs(cap.args)))
+        end
+        local txt = table.concat(lines, "\n")
+        pcall(function()
+            if setclipboard then setclipboard(txt)
+            elseif syn and syn.clipboard then syn.clipboard.set(txt) end
+        end)
+        copyAllBtn.Text = "COPIED!"; copyAllBtn.BackgroundColor3 = C.greenDim
+        task.delay(2, function() copyAllBtn.Text = "COPY ALL"; copyAllBtn.BackgroundColor3 = C.accentDim end)
+    end)
+end
+
+-- ─── PAGE: AUTO FIRE ───────────────────────────────────────────────
+local autoScroll
+
+do
+    local page = tabPages["AUTO FIRE"]
+
+    local helpL = Instance.new("TextLabel", page)
+    helpL.Size = UDim2.new(1,-16,0,24); helpL.Position = UDim2.new(0,8,0,8)
+    helpL.BackgroundTransparency = 1
+    helpL.Text = "Click AUTO on any captured call in SPY LIVE to add it here."
+    helpL.TextColor3 = C.textMuted; helpL.TextSize = 10; helpL.Font = Enum.Font.Gotham
+    helpL.TextXAlignment = Enum.TextXAlignment.Left
+
+    autoScroll = Instance.new("ScrollingFrame", page)
+    autoScroll.Size = UDim2.new(1,-16,1,-44); autoScroll.Position = UDim2.new(0,8,0,36)
+    autoScroll.BackgroundTransparency = 1; autoScroll.BorderSizePixel = 0
+    autoScroll.ScrollBarThickness = 3; autoScroll.ScrollBarImageColor3 = C.border
+    autoScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    autoScroll.CanvasSize = UDim2.new(0,0,0,0)
+
+    local autoList = Instance.new("UIListLayout", autoScroll)
+    autoList.SortOrder = Enum.SortOrder.LayoutOrder; autoList.Padding = UDim.new(0,6)
+    local aPad = Instance.new("UIPadding", autoScroll)
+    aPad.PaddingTop = UDim.new(0,4); aPad.PaddingRight = UDim.new(0,4)
+
+    local autoRows = {}
+
+    local function buildAutoRow(entry, idx)
+        local card = Instance.new("Frame", autoScroll)
+        card.Size = UDim2.new(1,0,0,76); card.BackgroundColor3 = C.card
+        card.BorderSizePixel = 0; corner(card, 10); stroke(card, C.border)
+        card.LayoutOrder = idx
+
+        local nameL = Instance.new("TextLabel", card)
+        nameL.Size = UDim2.new(1,-160,0,18); nameL.Position = UDim2.new(0,12,0,6)
+        nameL.BackgroundTransparency = 1; nameL.Text = entry.path
+        nameL.TextColor3 = C.text; nameL.TextSize = 11; nameL.Font = Enum.Font.GothamBold
+        nameL.TextXAlignment = Enum.TextXAlignment.Left; nameL.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local argsStr = serializeArgs(entry.args)
+        local argsL = Instance.new("TextLabel", card)
+        argsL.Size = UDim2.new(1,-160,0,13); argsL.Position = UDim2.new(0,12,0,26)
+        argsL.BackgroundTransparency = 1
+        argsL.Text = argsStr == "" and "(no args)" or argsStr
+        argsL.TextColor3 = C.yellow; argsL.TextSize = 9; argsL.Font = Enum.Font.Gotham
+        argsL.TextXAlignment = Enum.TextXAlignment.Left; argsL.TextTruncate = Enum.TextTruncate.AtEnd
+
+        -- CPS display
+        local cpsDisplay = Instance.new("TextLabel", card)
+        cpsDisplay.Size = UDim2.new(0,60,0,16); cpsDisplay.Position = UDim2.new(0,12,0,50)
+        cpsDisplay.BackgroundTransparency = 1; cpsDisplay.Text = entry.cps .. " CPS"
+        cpsDisplay.TextColor3 = C.accent; cpsDisplay.TextSize = 10; cpsDisplay.Font = Enum.Font.GothamBold
+        cpsDisplay.TextXAlignment = Enum.TextXAlignment.Left
+
+        -- CPS slider
+        local sliderTrack = Instance.new("Frame", card)
+        sliderTrack.Size = UDim2.new(0,160,0,6); sliderTrack.Position = UDim2.new(0,80,0,56)
+        sliderTrack.BackgroundColor3 = C.bg; sliderTrack.BorderSizePixel = 0
+        corner(sliderTrack, 3)
+
+        local sliderFill = Instance.new("Frame", sliderTrack)
+        sliderFill.Size = UDim2.new(entry.cps/60, 0, 1, 0)
+        sliderFill.BackgroundColor3 = C.accent; sliderFill.BorderSizePixel = 0
+        corner(sliderFill, 3)
+
+        local sliderBtn = Instance.new("TextButton", sliderTrack)
+        sliderBtn.Size = UDim2.new(1,0,0,18); sliderBtn.Position = UDim2.new(0,0,0.5,-9)
+        sliderBtn.BackgroundTransparency = 1; sliderBtn.Text = ""
+
+        local sDragging = false
+        sliderBtn.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 then sDragging = true end
+        end)
+        UserInputService.InputChanged:Connect(function(i)
+            if sDragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+                local pct = math.clamp((i.Position.X - sliderTrack.AbsolutePosition.X) / sliderTrack.AbsoluteSize.X, 0, 1)
+                entry.cps = math.max(1, math.floor(pct * 60))
+                sliderFill.Size = UDim2.new(entry.cps / 60, 0, 1, 0)
+                cpsDisplay.Text = entry.cps .. " CPS"
+            end
+        end)
+        UserInputService.InputEnded:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 then sDragging = false end
+        end)
+
+        -- Toggle btn
+        local toggleBtn = Instance.new("TextButton", card)
+        toggleBtn.Size = UDim2.new(0,70,0,28); toggleBtn.Position = UDim2.new(1,-160,0.5,-14)
+        toggleBtn.BackgroundColor3 = C.greenDim; toggleBtn.Text = "START"
+        toggleBtn.TextColor3 = C.green; toggleBtn.TextSize = 10
+        toggleBtn.Font = Enum.Font.GothamBold; toggleBtn.BorderSizePixel = 0
+        corner(toggleBtn, 7)
+
+        local fireCount = 0
+        local fireCountL = Instance.new("TextLabel", card)
+        fireCountL.Size = UDim2.new(0,70,0,14); fireCountL.Position = UDim2.new(1,-160,0,6)
+        fireCountL.BackgroundTransparency = 1; fireCountL.Text = "fired: 0"
+        fireCountL.TextColor3 = C.textDim; fireCountL.TextSize = 9; fireCountL.Font = Enum.Font.Gotham
+
+        toggleBtn.MouseButton1Click:Connect(function()
+            entry.active = not entry.active
+            if entry.active then
+                toggleBtn.Text = "STOP"; toggleBtn.BackgroundColor3 = C.redDim
+                toggleBtn.TextColor3 = C.red
+                tw(card, {BackgroundColor3 = Color3.fromRGB(20,25,20)})
+                stroke(card, C.green)
+            else
+                toggleBtn.Text = "START"; toggleBtn.BackgroundColor3 = C.greenDim
+                toggleBtn.TextColor3 = C.green
+                tw(card, {BackgroundColor3 = C.card})
+                stroke(card, C.border)
+            end
+        end)
+
+        -- Remove btn
+        local remBtn = Instance.new("TextButton", card)
+        remBtn.Size = UDim2.new(0,70,0,28); remBtn.Position = UDim2.new(1,-82,0.5,-14)
+        remBtn.BackgroundColor3 = C.redDim; remBtn.Text = "REMOVE"
+        remBtn.TextColor3 = C.red; remBtn.TextSize = 9
+        remBtn.Font = Enum.Font.GothamBold; remBtn.BorderSizePixel = 0
+        corner(remBtn, 7)
+        remBtn.MouseButton1Click:Connect(function()
+            entry.active = false
+            tw(card, {BackgroundTransparency = 1, Size = UDim2.new(1,0,0,0)}, 0.15)
+            task.delay(0.15, function() pcall(function() card:Destroy() end) end)
+        end)
+
+        -- Wire fire count updater
+        table.insert(State.connections, RunService.Heartbeat:Connect(function()
+            if State.running then
+                fireCountL.Text = "fired: " .. fireCount
+            end
+        end))
+
+        -- Hook into the auto fire loop
+        entry._countRef = function() fireCount = fireCount + 1 end
+
+        table.insert(autoRows, card)
+        return card
+    end
+
+    -- Refresh function — called when a new auto entry is added from spy page
+    getgenv().SHSpy = getgenv().SHSpy or {}
+    getgenv().SHSpy.refreshAutoPage = function()
+        -- Clear and rebuild
+        for _, r in ipairs(autoRows) do pcall(function() r:Destroy() end) end
+        autoRows = {}
+        for i, entry in ipairs(State.autoFires) do
+            buildAutoRow(entry, i)
+        end
+    end
+end
+
+-- ─── AUTO FIRE RUNTIME LOOP ────────────────────────────────────────
+task.spawn(function()
+    local timers = {}
+    while State.running do
+        local dt = task.wait()
+        for _, entry in ipairs(State.autoFires) do
+            if entry.active then
+                local id = tostring(entry)
+                timers[id] = (timers[id] or 0) + dt
+                local interval = 1 / math.max(1, entry.cps)
+                if timers[id] >= interval then
+                    timers[id] = 0
+                    pcall(function()
+                        if entry.method == "InvokeServer" then
+                            entry.remote:InvokeServer(table.unpack(entry.args))
+                        else
+                            entry.remote:FireServer(table.unpack(entry.args))
+                        end
+                    end)
+                    if entry._countRef then entry._countRef() end
+                end
+            end
+        end
+    end
+end)
+
+-- ─── NAMECALL HOOK ─────────────────────────────────────────────────
+do
+    local mt = getrawmetatable(game)
+    local old_namecall
+
+    local hookOk = pcall(function()
+        setreadonly(mt, false)
+        old_namecall = mt.__namecall
+        mt.__namecall = newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if State.recording and (method == "FireServer" or method == "InvokeServer") then
+                local args  = {...}
+                local path  = "?"
+                pcall(function() path = self:GetFullName() end)
+                local capture = {
+                    remote    = self,
+                    method    = method,
+                    args      = args,
+                    path      = path,
+                    timestamp = tick() - (getgenv()._SHStartTime or tick()),
+                }
+                table.insert(State.captures, capture)
+                capLabel.Text = #State.captures .. " captured"
+                -- Add row to feed
+                task.defer(function()
+                    if addCapture then addCapture(capture) end
+                end)
+            end
+            return old_namecall(self, ...)
+        end)
+        setreadonly(mt, true)
+        State.hookInstalled = true
+    end)
+
+    if not hookOk then
+        -- Fallback: hookfunction on known methods
+        pcall(function()
+            local rf = Instance.new("RemoteEvent")
+            local oldFire = hookfunction(rf.FireServer, newcclosure(function(self, ...)
+                -- This path rarely works — __namecall is the right surface
+                return oldFire(self, ...)
+            end))
+        end)
+    end
+end
+
+getgenv()._SHStartTime = tick()
+
+-- ─── ENTRY ANIMATION ───────────────────────────────────────────────
+Shadow.Size     = UDim2.new(0, 0,   0, 0)
+Shadow.Position = UDim2.new(0.5, 0, 0.5, 0)
+tw(Shadow, {
+    Size     = UDim2.new(0, 720, 0, 520),
+    Position = UDim2.new(0.5, -360, 0.5, -260),
+}, 0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+
+switchTab("EXPLORER")
+
+-- ─── GLOBAL HANDLE ─────────────────────────────────────────────────
+getgenv().SHSpy = getgenv().SHSpy or {}
+getgenv().SHSpy.Destroy = function()
+    State.running = false
+    for _, c in ipairs(State.connections) do pcall(function() c:Disconnect() end) end
+    -- Restore namecall if possible
+    Root:Destroy()
+end
+getgenv().SHSpy.State = State
+
+print("[SH Spy] Hook installed:", State.hookInstalled, "| Ready — Shivan0010 | PlaceId 134660056748270")
